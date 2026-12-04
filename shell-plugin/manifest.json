@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "mikhail.musicbee-desktop",
+  "name": "MusicBee Desktop",
+  "version": "1.0.0",
+  "author": "mikhail",
+  "description": "Desktop widgets for MusicBee: a spinning cover with the songs around it, and a cover ringed by music-reactive rays in its own colour",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Desktop.qml"
+  }
+}
