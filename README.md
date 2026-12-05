@@ -2,18 +2,23 @@
 
 Desktop widgets for [MusicBee](https://getmusicbee.com) running under Wine on
 [Omarchy](https://omarchy.org). It's a mode that you switch on and off. While
-it's on, two widgets sit on the desktop, under your windows:
+it's on, two widgets sit on the desktop, under your windows, and an optional
+music frame glows round the screen:
 
 ![The two widgets on an Omarchy desktop](docs/screenshot.png)
 
 - **In the centre:** the playing album cover as a circle, ringed by 240 rays.
   They react to the music (via [cava](https://github.com/karlstav/cava)) and
   turn slowly while a song plays.
+- **Round the screen (optional):** a soft fog of colour along the screen edges.
+  It swells with the bass and rolls in waves to the beat, strong at the edge
+  and fading to clear inwards. It sits above the windows but lets every click
+  through. Click the centre cover to turn it on or off.
 - **Bottom left:** the cover spinning like a record. A quarter of it hangs off
   the screen edge. Rays lead from it to the 3 previous and 3 next songs, each
   with its cover, title and artist.
 
-The rays, rings and glow take their colour from the playing album's cover, and
+The rays, rings, glow and fog take their colour from the playing album's cover, and
 each song in the list uses its own cover's colour. The colour fades when the
 song changes.
 
@@ -24,6 +29,9 @@ song changes.
 | Turn the mode on/off | <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd>, MusicBee's **View → Desktop Mode**, or `omarchy-shell mikhail.musicbee-desktop toggle` |
 | Play / pause | Click the record |
 | Move through the song | Scroll on the record (5 s a notch), or grab it and turn it (one turn = 30 s) |
+| Change MusicBee's volume | Scroll on the centre cover (2 % a notch); a ring and the percentage show while it changes |
+| Music frame round the screen on/off | Click the centre cover, or `omarchy-shell mikhail.musicbee-desktop frame on\|off\|toggle` |
+| Hide the widgets while a workspace has windows | On by default; `omarchy-shell mikhail.musicbee-desktop hideOnWindows on\|off\|toggle` |
 | Look through the queue | Scroll over the song list; it slides back to the playing song when the pointer leaves it |
 | Play a song from the list | Click it |
 
@@ -35,6 +43,7 @@ The widgets hide while MusicBee is closed. While the mode is off, nothing runs.
 - MusicBee under Wine, with the [MusicBee Remote](https://mbrc.kelsos.net)
   plugin (`mb_remote.dll`) listening on its default port, 3000.
 - `python3`, `ffmpeg`, `cava` and `jq`: `omarchy pkg add ffmpeg cava jq`
+- `qt6-5compat` for the music frame's fade (installed with Omarchy).
 
 ## Install
 
@@ -65,7 +74,7 @@ To remove everything, run `./uninstall.sh`.
 
 ```
 MusicBee (Wine) ── MusicBee Remote, TCP :3000 ──▶ bridge.py ──JSON lines──▶ Desktop.qml
-PipeWire ─────────────────────────────────────▶ cava ──levels──────────────▶ CenterWindow.qml
+PipeWire ─────────────────────────────────────▶ cava ──levels──────────────▶ CenterWindow.qml, FrameWindow.qml
 MusicBee "View → Desktop Mode" ─▶ ~/.local/state/mikhail.musicbee-desktop/enabled ◀── Super+Alt+M
 ```
 
@@ -76,7 +85,8 @@ MusicBee "View → Desktop Mode" ─▶ ~/.local/state/mikhail.musicbee-desktop/
     and picks each cover's main colour.
   - `Desktop.qml` runs the bridge and cava only while the mode is on.
   - `MiniWindow.qml` and `CenterWindow.qml` are the two layer-shell windows on
-    the desktop layer.
+    the desktop layer. `FrameWindow.qml` is the music frame, on the overlay
+    layer with an empty input region so clicks pass through.
 - **`musicbee-plugin/`** is a small MusicBee plugin (C#, .NET 4) that adds the
   **View → Desktop Mode** item. It writes the same state file the shell
   watches, reaching the Linux home through Wine's `Z:` drive. A built
@@ -91,6 +101,9 @@ MusicBee "View → Desktop Mode" ─▶ ~/.local/state/mikhail.musicbee-desktop/
 - **Record size, seek steps and list geometry:** `discSize`, `msPerNotch`,
   `msPerTurn` and `fanRadius` at the top of `shell-plugin/MiniWindow.qml`.
 - **How the rays react:** `shell-plugin/cava.conf`.
+- **The music frame:** `maxLen` (how far it reaches), `bassSwell` (how much
+  the bass swells it), the wave height (`amp`) in `contour()`, the blur and
+  the fade (`fadeMask`) in `shell-plugin/FrameWindow.qml`.
 
 Reinstall with `./install.sh` after changing the copy in the repo, or edit the
 installed copy directly. The shell reloads it.

@@ -6,17 +6,20 @@ stdout: one JSON line whenever something changes
   {"connected": true, "playing": true, "state": "Playing",
    "title": "...", "artist": "...", "album": "...", "cover": "/path.jpg",
    "pos": 61234, "total": 245000, "shuffle": "off", "repeat": "None",
+   "volume": 70,                      MusicBee's own volume 0..100 (-1 unknown)
    "accent": "#e0a040",           the cover's main colour (rays, rings)
+   "palette": ["#..", ...],       4 vivid colours of the cover (screen frame)
    "prev": [{"position": 11, "title": "...", "artist": "...", "cover": "/p.jpg",
              "accent": "#..."}, ...],
    "next": [...],                     prev/next: nearest first, up to 3 each
    "rows": [{..., "before": true}, ...], "browsing": false}
                                       rows: the 6 songs the list shows, top
                                       to bottom (never the playing one), with
-                                      one more above and below: 8 in all
+                                      HIDDEN more above and below: 12 in all
   {"connected": false}
 stdin: one command per line
   playpause | next | previous | shuffle | repeat | play <position> | seek <ms>
+  volume <0..100>  set MusicBee's volume
   browse <n>      scroll the song list n songs (+ later, - earlier); it goes
                   back to the playing song by itself after BROWSE_IDLE s
 
@@ -37,6 +40,7 @@ MAX_COVER_BYTES = 25_000_000
 NEIGHBOURS = 3
 PAGE = 200
 ROWS = 6
+HIDDEN = 3                        # hidden rows above and below, to slide in
 BROWSE_IDLE = 60.0                # fallback; the widget asks to go back sooner
 COMMANDS = {"playpause": "playerplaypause", "next": "playernext", "previous": "playerprevious"}
 
@@ -58,7 +62,13 @@ def linux_path(win_path):
 
 
 FALLBACK = "#f5c451"
-_accents = {}
+ACCENTS_FILE = os.path.join(CACHE, "accents.json")
+try:
+    with open(ACCENTS_FILE) as fh:
+        _accents = {k: v for k, v in json.load(fh).items()
+                    if isinstance(k, str) and isinstance(v, str) and os.path.exists(k)}
+except (OSError, ValueError, AttributeError):
+    _accents = {}
 
 
 def accent(path):
@@ -95,10 +105,75 @@ def accent(path):
         h, s, v = colorsys.rgb_to_hsv(bins[best][1] / w, bins[best][2] / w, bins[best][3] / w)
         r, g, b = colorsys.hsv_to_rgb(h, min(0.9, max(0.5, s)), max(0.88, v))
         out = "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
-    if len(_accents) > 500:
+    if len(_accents) > 3000:
         _accents.clear()
     _accents[path] = out
     return out
+
+
+_palettes = {}
+
+
+def palette(path):
+    """4 vivid colours of the cover as #rrggbb, its strongest hues first (a
+    cover with fewer gets shades of them), for the screen frame."""
+    if not path:
+        return [FALLBACK, "#f08a3c", "#f5e08a", "#e0603c"]
+    if path in _palettes:
+        return _palettes[path]
+    try:
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-frames:v", "1",
+                              "-vf", "scale=40:40", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        raw = b""
+    bins = [[0.0, 0.0, 0.0, 0.0] for _ in range(24)]
+    for i in range(0, len(raw) - 2, 3):
+        r, g, b = raw[i] / 255, raw[i + 1] / 255, raw[i + 2] / 255
+        h, sat, v = colorsys.rgb_to_hsv(r, g, b)
+        if sat < 0.18 or v < 0.15:
+            continue
+        w = sat * sat * (0.4 + v)
+        bn = bins[int(h * 24) % 24]
+        bn[0] += w; bn[1] += r * w; bn[2] += g * w; bn[3] += b * w
+    score = [bins[i - 1][0] * 0.5 + bins[i][0] + bins[(i + 1) % 24][0] * 0.5 for i in range(24)]
+    hues = []                                        # (h, s) of distinct peaks
+    for i in sorted(range(24), key=lambda i: -score[i]):
+        w = bins[i][0]
+        if w < 0.3 or score[i] < score[max(range(24), key=lambda j: score[j])] * 0.08:
+            break
+        if any(min(abs(i - j), 24 - abs(i - j)) < 3 for j, _ in hues):
+            continue
+        h, sat, _ = colorsys.rgb_to_hsv(bins[i][1] / w, bins[i][2] / w, bins[i][3] / w)
+        hues.append((i, (h, sat)))
+        if len(hues) == 4:
+            break
+    if not hues:                                     # a grey cover: soft whites and its accent
+        base = colorsys.rgb_to_hsv(*(int(accent(path)[k:k + 2], 16) / 255 for k in (1, 3, 5)))
+        hues = [(0, (base[0], base[1]))]
+    cols = [hs for _, hs in hues]
+    n = len(cols)
+    for k in range(4 - n):                           # shades: the hue turned a little
+        h, sat = cols[k % n]
+        cols.append(((h + (0.06, -0.06, 0.12)[k]) % 1.0, sat))
+    out = []
+    for h, sat in cols:
+        r, g, b = colorsys.hsv_to_rgb(h, min(0.9, max(0.55, sat)), 0.95)
+        out.append("#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255)))
+    if len(_palettes) > 500:
+        _palettes.clear()
+    _palettes[path] = out
+    return out
+
+
+def save_accents():
+    try:
+        tmp = ACCENTS_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(dict(_accents), fh)
+        os.replace(tmp, ACCENTS_FILE)
+    except OSError:
+        pass
 
 
 class Covers:
@@ -149,9 +224,32 @@ class Covers:
             pass
         return False
 
+    def accent(self, art):
+        """The cover's colour if known, else gold for now (and work it out in
+        the worker): ffmpeg takes ~50 ms, too slow for the main loop while
+        the list is being scrolled."""
+        if not art:
+            return FALLBACK
+        if art in _accents:
+            return _accents[art]
+        with self.lock:
+            if ("accent", art) not in self.pending:
+                self.pending.add(("accent", art))
+                self.jobs.put((None, art))
+        return FALLBACK
+
     def work(self):
         while True:
             win_path, art = self.jobs.get()
+            if win_path is None:              # an accent job
+                accent(art)
+                with self.lock:
+                    self.pending.discard(("accent", art))
+                    idle = self.jobs.empty()
+                if idle:
+                    save_accents()
+                self.on_ready()
+                continue
             src = linux_path(win_path)
             done = bool(src) and self.ffmpeg(src, art, True)
             if not done and src:
@@ -163,6 +261,10 @@ class Covers:
                         break
             if not done:
                 open(art + ".none", "w").close()
+            if done:
+                accent(art)                   # work out its colour here, not in the main loop
+                if self.jobs.empty():
+                    save_accents()
             with self.lock:
                 self.pending.discard(art)
             self.on_ready()
@@ -182,6 +284,7 @@ class Bridge:
         self.shift = 0             # how far the list is scrolled from the playing song
         self.browse_until = 0.0
         self.order = None          # sorted list positions (cache)
+        self.inbuf = b""
         self.wake_r, self.wake_w = os.pipe()
         self.covers = Covers(lambda: os.write(self.wake_w, b"."))
 
@@ -201,7 +304,7 @@ class Bridge:
                 if it:
                     art = self.covers.get(it["path"])
                     out.append({"position": p, "title": it["title"], "artist": it["artist"],
-                                "cover": art, "accent": accent(art)})
+                                "cover": art, "accent": self.covers.accent(art)})
             return out
         return (pick(range(cur - 1, cur - 1 - NEIGHBOURS, -1)),
                 pick(range(cur + 1, cur + 1 + NEIGHBOURS)))
@@ -225,9 +328,10 @@ class Bridge:
         lo, hi = min(0, home), max(home, len(others) - ROWS)
         start = max(lo, min(hi, home + self.shift))
         self.shift = start - home                           # don't scroll past either end
-        # plus one hidden song above and below, which slide in when the list
+        # plus HIDDEN songs above and below, which slide in when the list
         # moves; past either end of the queue a row is empty (None)
-        return [others[i] if 0 <= i < len(others) else None for i in range(start - 1, start + ROWS + 1)]
+        return [others[i] if 0 <= i < len(others) else None
+                for i in range(start - HIDDEN, start + ROWS + HIDDEN)]
 
     def rows(self):
         cur = self.current()
@@ -241,7 +345,7 @@ class Bridge:
                 continue
             art = self.covers.get(it["path"])
             out.append({"position": p, "title": it["title"], "artist": it["artist"],
-                        "cover": art, "accent": accent(art), "before": p < cur})
+                        "cover": art, "accent": self.covers.accent(art), "before": p < cur})
         return out
 
     def emit(self):
@@ -256,8 +360,10 @@ class Bridge:
                    "title": s.get("title", ""), "artist": s.get("artist", ""),
                    "album": s.get("album", ""), "cover": s.get("cover", ""),
                    "accent": accent(s.get("cover", "")),
+                   "palette": palette(s.get("cover", "")),
                    "pos": s.get("pos", 0), "total": s.get("total", 0),
                    "shuffle": s.get("shuffle", "off"), "repeat": s.get("repeat", "None"),
+                   "volume": s.get("volume", -1),
                    "prev": prev, "next": nxt,
                    "rows": self.rows(), "browsing": self.shift != 0}
         line = json.dumps(out, ensure_ascii=False)
@@ -359,6 +465,7 @@ class Bridge:
         if ctx == "protocol":
             self.handshook = True
             self.send("init", None)           # pushes track, status, cover
+            self.send("playervolume", None)   # and the volume
             self.fetch_list()
             self.next_poll = time.monotonic()
         elif ctx == "ping":
@@ -377,6 +484,14 @@ class Bridge:
                 st["shuffle"] = data["playershuffle"]
             if isinstance(data.get("playerrepeat"), str):
                 st["repeat"] = data["playerrepeat"]
+            vol = self.as_volume(data.get("playervolume"))
+            if vol is not None:
+                st["volume"] = vol
+        elif ctx == "playervolume":
+            vol = self.as_volume(data)
+            if vol is None:
+                return
+            st["volume"] = vol
         elif ctx == "playershuffle" and isinstance(data, (str, bool)):
             st["shuffle"] = data if isinstance(data, str) else ("shuffle" if data else "off")
         elif ctx == "playerrepeat" and isinstance(data, str):
@@ -394,6 +509,14 @@ class Bridge:
         else:
             return
         self.emit()
+
+    @staticmethod
+    def as_volume(v):
+        try:
+            v = int(float(v))
+        except (TypeError, ValueError):
+            return None
+        return max(0, min(100, v))
 
     def read_socket(self):
         try:
@@ -442,8 +565,12 @@ class Bridge:
         elif cmd == "browse" and len(parts) == 2 and parts[1].lstrip("+-").isdigit():
             n = max(-50, min(50, int(parts[1])))
             self.shift = 0 if n == 0 else self.shift + n
-            self.browse_until = time.monotonic() + BROWSE_IDLE
-            self.emit()
+            self.browse_until = time.monotonic() + BROWSE_IDLE   # emitted after the batch
+        elif cmd == "volume" and len(parts) == 2 and parts[1].isdigit():
+            vol = max(0, min(100, int(parts[1])))
+            if self.send("playervolume", vol):
+                self.state["volume"] = vol
+                self.emit()
         elif cmd == "play" and len(parts) == 2 and parts[1].isdigit():
             self.send("nowplayinglistplay", int(parts[1]))
 
@@ -466,10 +593,19 @@ class Bridge:
                 os.read(self.wake_r, 4096)
                 self.emit()                   # a neighbour cover just arrived
             if sys.stdin in ready:
-                line = sys.stdin.readline()
-                if not line:
+                # Read the pipe ourselves: sys.stdin.readline() would buffer a
+                # burst of commands (fast scrolling) and leave all but the
+                # first waiting, unseen by select, until more input came.
+                chunk = os.read(sys.stdin.fileno(), 65536)
+                if not chunk:
                     return
-                self.command(line)
+                self.inbuf += chunk
+                *lines, self.inbuf = self.inbuf.split(b"\n")
+                if len(self.inbuf) > 4096:
+                    self.inbuf = b""
+                for line in lines:
+                    self.command(line.decode("utf-8", "replace"))
+                self.emit()                   # once for the whole burst
             if self.sock is not None and self.sock in ready:
                 self.read_socket()
 

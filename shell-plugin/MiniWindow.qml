@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 
@@ -76,7 +77,9 @@ PanelWindow {
   readonly property real labelWidth: 160
 
   // Mapped just after the centre widget, so it stacks above it where they meet.
-  visible: !!desk && desk.miniShown
+  // set per screen by Desktop.qml
+  property bool on: false
+  visible: !!desk && on
   color: "transparent"
   WlrLayershell.namespace: "mikhail-musicbee-mini"
   WlrLayershell.layer: WlrLayer.Bottom
@@ -86,7 +89,30 @@ PanelWindow {
   margins { left: 0; bottom: 16 }
   implicitWidth: content.width
   implicitHeight: content.height
-  mask: Region { item: content }
+  mask: Region { item: win.yielding ? nothing : content }
+
+  // ------------------------------------- stepping aside for quick settings
+  // The quick-settings widget (mikhail.bluetooth-desktop) opens its card on
+  // the same left edge and the same layer, and this window can end up above
+  // it: then it hides the bottom of the card and takes the pointer, which
+  // closes the card. While an open card reaches down to here, this fades out
+  // and lets the pointer through. That widget writes where its card is.
+  property var quickCard: null
+  FileView {
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/mikhail-quick-settings-card.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try { win.quickCard = JSON.parse(text())[win.screen ? win.screen.name : ""] || null }
+      catch (e) { win.quickCard = null }
+    }
+    onLoadFailed: win.quickCard = null
+  }
+  readonly property bool yielding: !!win.quickCard
+    && win.quickCard.left < content.width
+    && win.quickCard.bottomGap < win.margins.bottom + content.height
+  Item { id: nothing; width: 0; height: 0 }
 
   component Glyph: Text {
     textFormat: Text.PlainText
@@ -99,6 +125,8 @@ PanelWindow {
     id: content
     width: win.cx + win.fanRadius + 20 + win.labelWidth + 12
     height: win.cy + win.discSize / 2 + 70
+    opacity: win.yielding ? 0 : 1
+    Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
 
     // a soft shadow under everything keeps it readable on any wallpaper
     layer.enabled: true
@@ -125,9 +153,9 @@ PanelWindow {
     }
 
     // rows top to bottom: normally previous 3, 2, 1, then next 1, 2, 3; plus
-    // a hidden one above and below that slide in when the list moves
+    // 3 hidden ones above and below that slide in when the list moves
     Repeater {
-      model: 8
+      model: 12
 
       delegate: Item {
         id: slot
@@ -135,7 +163,7 @@ PanelWindow {
         readonly property var song: desk && index < desk.rows.length ? desk.rows[index] : null
         readonly property bool isNext: !!song && !song.before
         // where the row is drawn: 0..5 are the visible places, sliding between
-        readonly property real place: index - 1 + (desk ? desk.slide : 0)
+        readonly property real place: index - 3 + (desk ? desk.slide : 0)
         // rows fade out past the top and bottom place
         readonly property real fade: Math.max(0, Math.min(1, 1 - Math.max(-place, place - 5)))
         // the two rows nearest the record are a little bigger
@@ -144,7 +172,7 @@ PanelWindow {
         readonly property color tint: song && /^#[0-9a-fA-F]{6}$/.test(String(song.accent || "")) ? song.accent : win.gold
         // a gentle arc: rows further from the middle sit a little to the left
         readonly property real dy: (place - 2.5) * win.rowGap
-        readonly property real dx: Math.sqrt(win.fanRadius * win.fanRadius - dy * dy)
+        readonly property real dx: Math.sqrt(Math.max(0, win.fanRadius * win.fanRadius - dy * dy))
         readonly property real centerX: win.cx + dx
         readonly property real centerY: win.cy + dy
         readonly property bool isHovered: hover.containsMouse

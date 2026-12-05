@@ -1,12 +1,15 @@
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
 
 // Centre of the desktop: the playing cover as a circle, ringed by gold rays
 // whose length follows the music (cava levels, mirrored left/right, bass at
-// the top). Click-through; drawn under the windows.
+// the top). Drawn under the windows; click-through except the cover, where
+// the wheel turns MusicBee's volume (a ring and the percentage show while it
+// changes), and a click turns the music frame round the screen on/off.
 PanelWindow {
   id: win
 
@@ -24,7 +27,9 @@ PanelWindow {
     return n ? s / n : 0
   }
 
-  visible: !!desk && desk.shown
+  // set per screen by Desktop.qml
+  property bool on: false
+  visible: !!desk && on
   color: "transparent"
   WlrLayershell.namespace: "mikhail-musicbee-center"
   WlrLayershell.layer: WlrLayer.Bottom
@@ -36,7 +41,22 @@ PanelWindow {
   margins.top: Math.max(0, Math.round((screen ? screen.height : 800) / 2 - 35 - implicitHeight / 2))
   implicitWidth: 2 * (rayStart + rayMax + 24)
   implicitHeight: implicitWidth
-  mask: Region {}
+  mask: Region { item: coverBox }
+
+  // wheel: 2 % a notch, scrolling down turns it up (touchpads add up to a
+  // notch first)
+  property real wheelRest: 0
+  property bool volumeShown: false
+  Timer { id: volumeHide; interval: 1200; onTriggered: win.volumeShown = false }
+  function wheelVolume(wheel) {
+    if (!desk || desk.volume < 0) return
+    win.wheelRest += wheel.angleDelta.y || -wheel.angleDelta.x
+    var n = win.wheelRest > 0 ? Math.floor(win.wheelRest / 120) : Math.ceil(win.wheelRest / 120)
+    win.wheelRest -= n * 120
+    win.volumeShown = true
+    volumeHide.restart()
+    if (n !== 0) desk.changeVolume(-n * 2)
+  }
 
   Item {
     id: stage
@@ -119,6 +139,7 @@ PanelWindow {
 
     // cover + rim, breathing a little with the bass
     Item {
+      id: coverBox
       anchors.centerIn: parent
       width: win.coverSize
       height: win.coverSize
@@ -137,6 +158,79 @@ PanelWindow {
         color: "transparent"
         border.width: 3
         border.color: desk ? desk.gold : "gold"
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton
+        cursorShape: Qt.PointingHandCursor
+        onClicked: if (desk) desk.setFrame(!desk.frame)
+        onWheel: function(wheel) { win.wheelVolume(wheel) }
+      }
+
+      // volume, while the wheel turns it
+      Item {
+        id: volumeView
+        anchors.fill: parent
+        opacity: win.volumeShown ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        readonly property real level: desk && desk.volume >= 0 ? desk.volume / 100 : 0
+        property real arc: level
+        Behavior on arc { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+          anchors.fill: parent
+          radius: width / 2
+          color: Qt.rgba(0, 0, 0, 0.5)
+        }
+
+        Shape {
+          anchors.fill: parent
+          anchors.margins: -10
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            fillColor: "transparent"
+            strokeColor: Qt.rgba(1, 1, 1, 0.18)
+            strokeWidth: 6
+            capStyle: ShapePath.RoundCap
+            PathAngleArc {
+              centerX: volumeView.width / 2 + 10
+              centerY: volumeView.height / 2 + 10
+              radiusX: volumeView.width / 2 + 4
+              radiusY: radiusX
+              startAngle: 0
+              sweepAngle: 360
+            }
+          }
+          ShapePath {
+            fillColor: "transparent"
+            strokeColor: desk ? desk.goldLight : "gold"
+            strokeWidth: 6
+            capStyle: ShapePath.RoundCap
+            PathAngleArc {
+              centerX: volumeView.width / 2 + 10
+              centerY: volumeView.height / 2 + 10
+              radiusX: volumeView.width / 2 + 4
+              radiusY: radiusX
+              startAngle: -90
+              sweepAngle: 360 * volumeView.arc
+            }
+          }
+        }
+
+        Column {
+          anchors.centerIn: parent
+          spacing: 0
+          Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: (desk && desk.volume >= 0 ? desk.volume : 0) + "%"
+            color: "white"
+            font.family: Style.font.family
+            font.pixelSize: 54
+            font.bold: true
+          }
+        }
       }
     }
   }
