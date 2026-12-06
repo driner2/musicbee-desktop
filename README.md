@@ -33,9 +33,15 @@ song changes.
 | Music frame round the screen on/off | Click the centre cover, or `omarchy-shell mikhail.musicbee-desktop frame on\|off\|toggle` |
 | Hide the widgets while a workspace has windows | On by default; `omarchy-shell mikhail.musicbee-desktop hideOnWindows on\|off\|toggle` |
 | Look through the queue | Scroll over the song list; it slides back to the playing song when the pointer leaves it |
+| Jump to an artist | Point at the song list and type a letter: it scrolls to the first song by an artist starting with it (<kbd>R</kbd> → R.E.M.); the same letter again goes on to the next one. <kbd>Esc</kbd> goes back to the playing song |
 | Play a song from the list | Click it |
 
 The widgets hide while MusicBee is closed. While the mode is off, nothing runs.
+
+The song list re-reads MusicBee's queue every 20 seconds, so songs added to
+it show up even when MusicBee doesn't announce them. A cover is read again
+when the song's file is newer than the cached copy, so new artwork shows
+after you edit the tags.
 
 ## Requirements
 

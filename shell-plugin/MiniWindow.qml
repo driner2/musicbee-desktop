@@ -49,7 +49,10 @@ PanelWindow {
   property int hoveredRows: 0
   readonly property bool listHovered: listArea.containsMouse || hoveredRows > 0
   // a short wait, so moving between rows (or across a gap) doesn't count
-  onListHoveredChanged: if (listHovered) browseBack.stop(); else browseBack.restart()
+  onListHoveredChanged: {
+    if (listHovered) { browseBack.stop(); typeAhead.forceActiveFocus() }
+    else browseBack.restart()
+  }
   Timer {
     id: browseBack
     interval: 500
@@ -83,7 +86,9 @@ PanelWindow {
   color: "transparent"
   WlrLayershell.namespace: "mikhail-musicbee-mini"
   WlrLayershell.layer: WlrLayer.Bottom
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+  // The keyboard comes here only while the pointer is on the song list, so a
+  // typed letter can find an artist (see typeAhead below)
+  WlrLayershell.keyboardFocus: win.listHovered && win.visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
   exclusionMode: ExclusionMode.Normal
   anchors { left: true; bottom: true }
   margins { left: 0; bottom: 16 }
@@ -121,6 +126,23 @@ PanelWindow {
     verticalAlignment: Text.AlignVCenter
   }
 
+  // Type a letter while pointing at the list: it scrolls to the first song
+  // by an artist starting with it (r -> R.E.M.); the same letter again goes
+  // on to the next such artist. Esc goes back to the playing song.
+  Item {
+    id: typeAhead
+    focus: true
+    Keys.onPressed: function(event) {
+      if (!desk || !win.listHovered) return
+      if (event.key === Qt.Key_Escape) { desk.send("browse 0"); event.accepted = true; return }
+      if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+      var ch = String(event.text || "")
+      if (ch.length === 1 && /[0-9A-Za-z\u00C0-\u024F\u0400-\u04FF]/.test(ch)) {
+        desk.send("find " + ch.toLowerCase())
+        event.accepted = true
+      }
+    }
+  }
   Item {
     id: content
     width: win.cx + win.fanRadius + 20 + win.labelWidth + 12

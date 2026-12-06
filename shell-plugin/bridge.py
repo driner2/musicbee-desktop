@@ -20,6 +20,8 @@ stdout: one JSON line whenever something changes
 stdin: one command per line
   playpause | next | previous | shuffle | repeat | play <position> | seek <ms>
   volume <0..100>  set MusicBee's volume
+  find <letter>   scroll the song list to the first artist starting with the
+                  letter (again: the next such artist)
   browse <n>      scroll the song list n songs (+ later, - earlier); it goes
                   back to the playing song by itself after BROWSE_IDLE s
 
@@ -42,6 +44,8 @@ PAGE = 200
 ROWS = 6
 HIDDEN = 3                        # hidden rows above and below, to slide in
 BROWSE_IDLE = 60.0                # fallback; the widget asks to go back sooner
+LIST_REFRESH = 20.0               # re-read the queue this often: MusicBee does not
+                                  # always say when songs are added to it
 COMMANDS = {"playpause": "playerplaypause", "next": "playernext", "previous": "playerprevious"}
 
 parent = os.getppid()
@@ -194,6 +198,20 @@ class Covers:
         if not win_path:
             return ""
         art = self.target(win_path)
+        # a cached cover (or "none") older than the song's file is stale: the
+        # tags were edited since (new artwork, or a read that failed while
+        # MusicBee was writing the file), so read it again
+        src = linux_path(win_path)
+        try:
+            changed = os.path.getmtime(src) if src else 0
+        except OSError:
+            changed = 0
+        for cached in (art, art + ".none"):
+            try:
+                if os.path.getmtime(cached) < changed:
+                    os.remove(cached)
+            except OSError:
+                pass
         if os.path.exists(art):
             return art
         if os.path.exists(art + ".none"):
@@ -280,6 +298,8 @@ class Bridge:
         self.state = {}
         self.items = {}            # position -> {title, artist, path}
         self.list_total = 0
+        self.loading = None        # the queue being read in, swapped in when complete
+        self.next_list = 0.0
         self.last_out = None
         self.shift = 0             # how far the list is scrolled from the playing song
         self.browse_until = 0.0
@@ -332,6 +352,43 @@ class Bridge:
         # moves; past either end of the queue a row is empty (None)
         return [others[i] if 0 <= i < len(others) else None
                 for i in range(start - HIDDEN, start + ROWS + HIDDEN)]
+
+    @staticmethod
+    def artist_key(artist):
+        """The artist's name for matching a typed letter: lower case, without
+        leading quotes, dots and spaces."""
+        a = str(artist or "").strip().lower()
+        i = 0
+        while i < len(a) and not a[i].isalnum():
+            i += 1
+        return a[i:]
+
+    def find(self, letter):
+        """Scroll the list so the first song by an artist starting with letter
+        is the top row. Pressing it again goes on to the next artist with that
+        letter, and round to the first after the last."""
+        letter = letter.lower()
+        cur = self.current()
+        if cur is None or not letter.isalnum():
+            return
+        if self.order is None:
+            self.order = sorted(self.items)
+        others = [p for p in self.order if p != cur]
+        if not others:
+            return
+        keys = [self.artist_key(self.items[p]["artist"]) for p in others]
+        home = sum(1 for p in others if p < cur) - ROWS // 2
+        top = max(0, min(len(others) - 1, home + self.shift))
+        start = 0
+        if keys[top].startswith(letter):
+            # already on such an artist: the next one with the same letter
+            start = top + 1
+            while start < len(keys) and keys[start] == keys[top]:
+                start += 1
+        for i in list(range(start, len(keys))) + list(range(0, start)):
+            if keys[i].startswith(letter):
+                self.shift = i - home
+                return
 
     def rows(self):
         cur = self.current()
@@ -390,7 +447,7 @@ class Bridge:
             return
         s.setblocking(False)
         self.sock, self.buf, self.handshook, self.state = s, b"", False, {}
-        self.items, self.list_total = {}, 0
+        self.items, self.list_total, self.loading = {}, 0, None
         self.send("player", "Android")
         self.send("protocol", {"protocol_version": 4, "no_broadcast": False, "client_id": CLIENT_ID})
 
@@ -405,7 +462,10 @@ class Bridge:
         self.emit()
 
     def fetch_list(self):
-        self.items, self.list_total, self.order = {}, 0, None
+        """Read the whole queue again. The old one stays shown until the new
+        one is complete, so a refresh never empties the list for a moment."""
+        self.loading = {}
+        self.next_list = time.monotonic() + LIST_REFRESH
         self.send("nowplayinglist", {"offset": 0, "limit": PAGE})
 
     # -------------------------------------------------------------- messages
@@ -449,15 +509,20 @@ class Bridge:
         total, offset = data.get("total"), data.get("offset")
         if not isinstance(total, int) or not isinstance(offset, int):
             return
+        if self.loading is None:
+            return                            # a stray page from an older read
         self.list_total = min(total, 100_000)
         for it in data["data"][:PAGE]:
             if isinstance(it, dict) and isinstance(it.get("position"), int):
-                self.order = None
-                self.items[it["position"]] = {"title": clip(it.get("title")), "artist": clip(it.get("artist")),
-                                              "path": clip(it.get("path"), 1000)}
+                self.loading[it["position"]] = {"title": clip(it.get("title")), "artist": clip(it.get("artist")),
+                                                "path": clip(it.get("path"), 1000)}
         nxt = offset + PAGE
         if nxt < self.list_total and data["data"]:
             self.send("nowplayinglist", {"offset": nxt, "limit": PAGE})
+            return
+        if self.loading != self.items:        # complete: show it
+            self.items, self.order = self.loading, None
+        self.loading = None
 
     def handle(self, msg):
         ctx, data = msg.get("context"), msg.get("data")
@@ -475,6 +540,8 @@ class Bridge:
                       album=clip(data.get("album")), path=clip(data.get("path"), 1000), pos=0)
             self.shift = 0                    # a new song: the list shows its neighbours again
             self.next_poll = time.monotonic()
+            if self.loading is None:          # and the queue may have grown meanwhile
+                self.fetch_list()
         elif ctx == "playerstate" and isinstance(data, str):
             st["state"] = data
         elif ctx == "playerstatus" and isinstance(data, dict):
@@ -566,6 +633,9 @@ class Bridge:
             n = max(-50, min(50, int(parts[1])))
             self.shift = 0 if n == 0 else self.shift + n
             self.browse_until = time.monotonic() + BROWSE_IDLE   # emitted after the batch
+        elif cmd == "find" and len(parts) == 2 and len(parts[1]) == 1:
+            self.find(parts[1])
+            self.browse_until = time.monotonic() + BROWSE_IDLE
         elif cmd == "volume" and len(parts) == 2 and parts[1].isdigit():
             vol = max(0, min(100, int(parts[1])))
             if self.send("playervolume", vol):
@@ -584,6 +654,10 @@ class Bridge:
             if self.shift and now >= self.browse_until:
                 self.shift = 0                # back to the playing song
                 self.emit()
+            # (a read that never finished is given up after another round)
+            if self.sock is not None and self.handshook and not self.shift \
+                    and now >= self.next_list + (0 if self.loading is None else LIST_REFRESH):
+                self.fetch_list()             # not while browsing: rows would jump
             if self.sock is not None and self.handshook and now >= self.next_poll:
                 self.send("nowplayingposition", None)
                 self.next_poll = now + 1.0
